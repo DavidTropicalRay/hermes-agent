@@ -485,6 +485,30 @@ def classify_api_error(
             should_compress=False,
         )
 
+    # Codex / OpenAI Responses API strict JSON Schema validation errors.
+    # The chatgpt.com codex endpoint validates tool parameter schemas strictly
+    # (per JSON Schema draft-07) and returns 400 with "invalid_function_parameters"
+    # or similar phrases when a tool schema is malformed (e.g. array without items,
+    # object without properties, unknown keywords). These are fixable at the schema
+    # sanitization level — mark retryable so the schema-stripping retry path fires.
+    # Unlike llama.cpp, Codex returns these as structured errors with error.code
+    # "invalid_function_parameters", so we also match the error_code path below.
+    if (
+        status_code == 400
+        and (
+            "invalid schema for function" in error_msg
+            or "invalid_function_parameters" in error_msg
+            or ("array schema missing" in error_msg)
+            or ("schema must have type" in error_msg and "object" in error_msg)
+            or ("missing required field" in error_msg and "items" in error_msg)
+        )
+    ):
+        return _result(
+            FailoverReason.llama_cpp_grammar_pattern,
+            retryable=True,
+            should_compress=False,
+        )
+
     # llama.cpp's ``json-schema-to-grammar`` converter (used by its OAI
     # server to build GBNF tool-call parsers) rejects regex escape classes
     # like ``\d``/``\w``/``\s`` and most ``format`` values. MCP servers
@@ -693,6 +717,11 @@ def _classify_by_status(
 
     if status_code in {503, 529}:
         return result_fn(FailoverReason.overloaded, retryable=True)
+
+    # 408 Request Timeout — the server timed out waiting for the request body;
+    # treat as a transient transport failure and retry.
+    if status_code == 408:
+        return result_fn(FailoverReason.timeout, retryable=True)
 
     # Other 4xx — non-retryable
     if 400 <= status_code < 500:

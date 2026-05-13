@@ -6850,15 +6850,14 @@ class AIAgent:
 
         active_client = client or self._ensure_primary_openai_client(reason="codex_stream_direct")
         max_stream_retries = 1
-        has_tool_calls = False
-        first_delta_fired = False
-        # Accumulate streamed text so we can recover if get_final_response()
-        # returns empty output (e.g. chatgpt.com backend-api sends
-        # response.incomplete instead of response.completed).
-        self._codex_streamed_text_parts: list = []
         for attempt in range(max_stream_retries + 1):
             if self._interrupt_requested:
                 raise InterruptedError("Agent interrupted before Codex stream retry")
+            # Reset per-attempt state so a retry doesn't inherit stale deltas,
+            # tool-call flags, or callback state from a failed previous attempt.
+            has_tool_calls = False
+            first_delta_fired = False
+            self._codex_streamed_text_parts = []
             collected_output_items: list = []
             try:
                 with active_client.responses.stream(**api_kwargs) as stream:

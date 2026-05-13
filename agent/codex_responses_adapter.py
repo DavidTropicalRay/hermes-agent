@@ -202,6 +202,34 @@ def _derive_responses_function_call_id(
 # Schema conversion
 # ---------------------------------------------------------------------------
 
+def _sanitize_json_schema(schema: Any, *, _depth: int = 0) -> Any:
+    """Recursively fix JSON Schema for Responses API strict validation.
+
+    The chatgpt.com Codex endpoint validates JSON Schema strictly and rejects
+    array schemas that don't include an 'items' key (per JSON Schema draft-07).
+    MCP servers sometimes emit ``{"type": "array"}`` without ``items``.
+    We fix these in-place by adding ``"items": {}`` (accept-any schema).
+    """
+    if not isinstance(schema, dict) or _depth > 20:
+        return schema
+    schema = dict(schema)
+    if schema.get("type") == "array" and "items" not in schema:
+        schema["items"] = {}
+    for key in ("properties", "patternProperties", "$defs", "definitions"):
+        props = schema.get(key)
+        if isinstance(props, dict):
+            schema[key] = {k: _sanitize_json_schema(v, _depth=_depth + 1) for k, v in props.items()}
+    for key in ("items", "additionalItems", "additionalProperties", "not", "if", "then", "else"):
+        val = schema.get(key)
+        if isinstance(val, dict):
+            schema[key] = _sanitize_json_schema(val, _depth=_depth + 1)
+    for key in ("allOf", "anyOf", "oneOf", "prefixItems"):
+        lst = schema.get(key)
+        if isinstance(lst, list):
+            schema[key] = [_sanitize_json_schema(s, _depth=_depth + 1) for s in lst]
+    return schema
+
+
 def _responses_tools(tools: Optional[List[Dict[str, Any]]] = None) -> Optional[List[Dict[str, Any]]]:
     """Convert chat-completions tool schemas to Responses function-tool schemas."""
     if not tools:
@@ -213,12 +241,13 @@ def _responses_tools(tools: Optional[List[Dict[str, Any]]] = None) -> Optional[L
         name = fn.get("name")
         if not isinstance(name, str) or not name.strip():
             continue
+        parameters = fn.get("parameters", {"type": "object", "properties": {}})
         converted.append({
             "type": "function",
             "name": name,
             "description": fn.get("description", ""),
             "strict": False,
-            "parameters": fn.get("parameters", {"type": "object", "properties": {}}),
+            "parameters": _sanitize_json_schema(parameters),
         })
     return converted or None
 
